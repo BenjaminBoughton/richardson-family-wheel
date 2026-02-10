@@ -1,107 +1,130 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import familyData from '../data/richardson_family_circle_data.json';
+import { calculateCircularLayout } from '../utils/layoutAlgorithm';
 import './FamilyCircle.css';
 
-/**
- * FamilyCircle Component
- * 
- * Renders a circular family tree visualization using D3.js
- * Each generation is represented as a concentric ring
- * People are positioned radially with wedge divisions
- */
 const FamilyCircle = () => {
   const svgRef = useRef(null);
-  const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
+  const [dimensions, setDimensions] = useState({ width: 900, height: 900 });
 
-  // Handle window resize
   useEffect(() => {
     const handleResize = () => {
       const container = svgRef.current?.parentElement;
       if (container) {
-        setDimensions({
-          width: container.clientWidth,
-          height: container.clientHeight
-        });
+        const size = Math.min(container.clientWidth, window.innerHeight - 150);
+        setDimensions({ width: Math.max(size, 600), height: Math.max(size, 600) });
       }
     };
-
     handleResize();
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Render the circular family tree
   useEffect(() => {
     if (!svgRef.current || dimensions.width === 0) return;
 
     const svg = d3.select(svgRef.current);
-    svg.selectAll('*').remove(); // Clear previous render
+    svg.selectAll('*').remove();
 
-    const width = dimensions.width;
-    const height = dimensions.height;
+    const { width, height } = dimensions;
     const centerX = width / 2;
     const centerY = height / 2;
-    const radius = Math.min(width, height) / 2 - 50;
+    const outerRadius = Math.min(width, height) / 2 - 30;
+    const innerRadius = 70;
 
-    // Create main group centered in SVG
-    const g = svg
-      .append('g')
+    // Calculate layout
+    const layout = calculateCircularLayout(familyData.tree, innerRadius, outerRadius);
+
+    // Main centered group
+    const g = svg.append('g')
       .attr('transform', `translate(${centerX},${centerY})`);
 
-    // TODO: Implement circular layout algorithm
-    // For now, just show a placeholder
+    // D3 arc generator for wedges
+    const arcGen = d3.arc()
+      .innerRadius(d => d.innerRadius)
+      .outerRadius(d => d.outerRadius)
+      .startAngle(d => d.startAngle)
+      .endAngle(d => d.endAngle);
 
-    // Draw center circle
-    g.append('circle')
-      .attr('cx', 0)
-      .attr('cy', 0)
-      .attr('r', 80)
-      .attr('fill', 'none')
-      .attr('stroke', '#000000')
-      .attr('stroke-width', 2);
-
-    // Add center text
-    g.append('text')
-      .attr('x', 0)
-      .attr('y', -10)
-      .attr('text-anchor', 'middle')
-      .attr('font-size', '14px')
-      .attr('font-weight', 'bold')
-      .text('James Clement Richardson Jr.');
-
-    g.append('text')
-      .attr('x', 0)
-      .attr('y', 10)
-      .attr('text-anchor', 'middle')
-      .attr('font-size', '14px')
-      .attr('font-weight', 'bold')
-      .text('Sarah Annis Withenbury');
-
-    // Draw generation rings (placeholder)
-    const generations = Object.keys(familyData.people_by_generation).length;
-    const ringSpacing = (radius - 80) / generations;
-
-    for (let i = 1; i <= generations; i++) {
+    // --- Draw generation ring borders ---
+    for (let gen = 0; gen <= layout.maxGeneration; gen++) {
+      const r = innerRadius + (gen + 1) * layout.ringHeight;
       g.append('circle')
-        .attr('cx', 0)
-        .attr('cy', 0)
-        .attr('r', 80 + i * ringSpacing)
+        .attr('r', r)
         .attr('fill', 'none')
-        .attr('stroke', '#cccccc')
+        .attr('stroke', '#000')
         .attr('stroke-width', 1);
     }
 
-    // Add development message
-    g.append('text')
-      .attr('x', 0)
-      .attr('y', radius + 30)
-      .attr('text-anchor', 'middle')
-      .attr('font-size', '16px')
-      .attr('fill', '#666666')
-      .text('🚧 Visualization in development 🚧');
+    // --- Draw wedges (cell borders) ---
+    g.selectAll('.wedge')
+      .data(layout.positions)
+      .join('path')
+      .attr('class', 'wedge')
+      .attr('d', arcGen)
+      .attr('fill', 'none')
+      .attr('stroke', '#000')
+      .attr('stroke-width', 0.5);
 
-  }, [dimensions, familyData]);
+    // --- Draw radial dividing lines ---
+    // For each person, draw a line at their startAngle from inner to outer radius
+    layout.positions.forEach(d => {
+      const x1 = Math.cos(d.startAngle - Math.PI / 2) * d.innerRadius;
+      const y1 = Math.sin(d.startAngle - Math.PI / 2) * d.innerRadius;
+      const x2 = Math.cos(d.startAngle - Math.PI / 2) * d.outerRadius;
+      const y2 = Math.sin(d.startAngle - Math.PI / 2) * d.outerRadius;
+      g.append('line')
+        .attr('x1', x1).attr('y1', y1)
+        .attr('x2', x2).attr('y2', y2)
+        .attr('stroke', '#000')
+        .attr('stroke-width', 0.5);
+    });
+
+    // --- Draw person names ---
+    g.selectAll('.person-label')
+      .data(layout.positions)
+      .join('text')
+      .attr('class', 'person-label')
+      .attr('transform', d => {
+        return `translate(${d.x},${d.y}) rotate(${d.textRotation})`;
+      })
+      .attr('text-anchor', d => d.textAnchor)
+      .attr('dominant-baseline', 'central')
+      .attr('font-size', d => {
+        // Scale font size based on generation (outer = smaller)
+        const sizes = [11, 9, 7.5, 6.5, 5.5, 5];
+        return `${sizes[Math.min(d.generation, sizes.length - 1)]}px`;
+      })
+      .attr('font-family', 'Georgia, serif')
+      .text(d => d.name || '');
+
+    // --- Center circle with root couple ---
+    g.append('circle')
+      .attr('r', innerRadius)
+      .attr('fill', '#fff')
+      .attr('stroke', '#000')
+      .attr('stroke-width', 2);
+
+    // Root couple names - curved along arc
+    const coupleNames = [
+      { text: familyData.metadata.root_couple.husband, dy: -12 },
+      { text: familyData.metadata.root_couple.wife, dy: 12 },
+    ];
+
+    coupleNames.forEach(({ text, dy }) => {
+      g.append('text')
+        .attr('x', 0)
+        .attr('y', dy)
+        .attr('text-anchor', 'middle')
+        .attr('dominant-baseline', 'central')
+        .attr('font-size', '11px')
+        .attr('font-weight', 'bold')
+        .attr('font-family', 'Georgia, serif')
+        .text(text);
+    });
+
+  }, [dimensions]);
 
   return (
     <div className="family-circle-container">
@@ -110,13 +133,8 @@ const FamilyCircle = () => {
         className="family-circle-svg"
         width={dimensions.width}
         height={dimensions.height}
+        viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
       />
-      <div className="family-stats">
-        <h3>Family Statistics</h3>
-        <p><strong>Total Descendants:</strong> {familyData.metadata.total_people}</p>
-        <p><strong>Generations:</strong> {familyData.metadata.generations}</p>
-        <p><strong>Root Couple:</strong> {familyData.metadata.root_couple.husband} & {familyData.metadata.root_couple.wife}</p>
-      </div>
     </div>
   );
 };
